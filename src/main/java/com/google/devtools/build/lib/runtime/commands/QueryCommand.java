@@ -330,7 +330,8 @@ public final class QueryCommand extends QueryEnvironmentBasedCommand {
             queryOptions.getQueryBatchDirectRuleHashes(),
             getHashProvenancePath(env, queryOptions),
             "1".equals(env.getClientEnv().get("BAZEL_QUERY_HASH_PROVENANCE_EDGES")),
-            configurationDigest);
+            configurationDigest,
+            /* inlineSources= */ !env.getSkyframeExecutor().tracksStateForIncrementality());
     CountingOutputStream binary = null;
     if (catalog instanceof StreamedProtoOutputFormatter) {
       binary = new CountingOutputStream(out);

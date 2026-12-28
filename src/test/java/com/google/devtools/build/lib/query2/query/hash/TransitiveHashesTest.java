@@ -74,6 +74,18 @@ public final class TransitiveHashesTest {
   }
 
   @Test
+  public void querySourceKeys_includeDependencyStrategy() {
+    var target = label("src");
+    var cached = DirectTargetHashFunction.key(target);
+    var inline = DirectTargetHashFunction.key(target, /* inlineSources= */ true);
+    assertThat(DirectTargetHashFunction.key(target, /* inlineSources= */ false)).isEqualTo(cached);
+    assertThat(DirectTargetHashFunction.key(target, /* inlineSources= */ true)).isEqualTo(inline);
+    assertThat(inline).isNotEqualTo(cached);
+    assertThat(inline.argument()).isEqualTo(target);
+    assertThat(inline.functionName()).isEqualTo(cached.functionName());
+  }
+
+  @Test
   public void chain_changeInDepPropagatesToDependentsOnly() {
     node("a", "a", "b");
     node("b", "b", "c");

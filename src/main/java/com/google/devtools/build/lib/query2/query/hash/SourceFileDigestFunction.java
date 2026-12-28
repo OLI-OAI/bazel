@@ -114,13 +114,18 @@ public final class SourceFileDigestFunction implements SkyFunction {
   @Override
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws SourceFileDigestFunctionException, InterruptedException {
-    RootedPath rootedPath = (RootedPath) skyKey.argument();
-    FileValue fileValue;
     try {
-      fileValue = (FileValue) env.getValueOrThrow(FileValue.key(rootedPath), IOException.class);
+      return read((RootedPath) skyKey.argument(), env);
     } catch (IOException e) {
       throw new SourceFileDigestFunctionException(e);
     }
+  }
+
+  /** Reads the file through Skyframe, registering the dependency on the calling node. */
+  @Nullable
+  static Value read(RootedPath rootedPath, Environment env) throws IOException, InterruptedException {
+    FileValue fileValue =
+        (FileValue) env.getValueOrThrow(FileValue.key(rootedPath), IOException.class);
     if (fileValue == null) {
       return null;
     }
@@ -137,16 +142,10 @@ public final class SourceFileDigestFunction implements SkyFunction {
     // provides fast digests); otherwise read the file, going through the computed digest cache.
     Path realPath = fileValue.realRootedPath(rootedPath).asPath();
     byte[] digest = fileValue.getDigest();
-    boolean executable;
-    try {
-      if (digest == null) {
-        digest = DigestUtils.manuallyComputeDigest(realPath, /* status= */ null);
-      }
-      executable = realPath.isExecutable();
-    } catch (IOException e) {
-      throw new SourceFileDigestFunctionException(e);
+    if (digest == null) {
+      digest = DigestUtils.manuallyComputeDigest(realPath, /* status= */ null);
     }
-    return new Value(digest, executable);
+    return new Value(digest, realPath.isExecutable());
   }
 
   private static final class SourceFileDigestFunctionException extends SkyFunctionException {

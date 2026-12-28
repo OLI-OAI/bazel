@@ -263,6 +263,26 @@ public final class TransitiveHashesIntegrationTest extends BuildViewTestCase {
     return (DirectTargetHashFunction.Value) result.get(key);
   }
 
+  @Test
+  public void inlineSourceHashMatchesCachedHashAcrossEditAndRestore() throws Exception {
+    Label source = Label.parseCanonical("//app:lib.txt");
+    var cached = DirectTargetHashFunction.key(source);
+    var inline = DirectTargetHashFunction.key(source, /* inlineSources= */ true);
+    var original = directHash(cached);
+    assertThat(directHash(inline)).isEqualTo(original);
+
+    scratch.overwriteFile("app/lib.txt", "changed");
+    invalidatePackages();
+    var edited = directHash(inline);
+    assertThat(edited).isNotEqualTo(original);
+    assertThat(directHash(cached)).isEqualTo(edited);
+
+    scratch.overwriteFile("app/lib.txt", "lib");
+    invalidatePackages();
+    assertThat(directHash(inline)).isEqualTo(original);
+    assertThat(directHash(cached)).isEqualTo(original);
+  }
+
   private static ImmutableList<String> changed(
       ImmutableMap<Label, String> before, ImmutableMap<Label, String> after) {
     return before.keySet().stream()

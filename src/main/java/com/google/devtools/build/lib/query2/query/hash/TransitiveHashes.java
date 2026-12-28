@@ -151,6 +151,30 @@ public final class TransitiveHashes {
       boolean includeEdges,
       @Nullable byte[] configurationDigest)
       throws InterruptedException {
+    return compute(
+        roots,
+        evaluator,
+        progress,
+        reportFailureImpact,
+        batchDirectRuleHashes,
+        provenance,
+        includeEdges,
+        configurationDigest,
+        /* inlineSources= */ false);
+  }
+
+  /** Allows source digests to be computed inline on a non-incremental graph. */
+  public static Result compute(
+      Collection<Label> roots,
+      Evaluator evaluator,
+      Consumer<String> progress,
+      boolean reportFailureImpact,
+      boolean batchDirectRuleHashes,
+      @Nullable Path provenance,
+      boolean includeEdges,
+      @Nullable byte[] configurationDigest,
+      boolean inlineSources)
+      throws InterruptedException {
     long discoveryStart = System.nanoTime();
     Map<Label, State<Label>> graph = CompactHashMap.createWithExpectedSize(roots.size());
     Set<Label> failed = new HashSet<>();
@@ -175,7 +199,8 @@ public final class TransitiveHashes {
             ? evaluateRootPackages(rootSet, evaluator)
             : Map.of();
     while (!frontier.isEmpty()) {
-      ImmutableSet<SkyKey> keys = buildFrontierKeys(frontier, packageHashes);
+      ImmutableSet<SkyKey> keys =
+          buildFrontierKeys(frontier, packageHashes, inlineSources);
       var result =
           keys.isEmpty() ? EvaluationResult.<SkyValue>builder().build() : evaluator.evaluate(keys);
       List<State<Label>> next = new ArrayList<>();
@@ -348,7 +373,8 @@ public final class TransitiveHashes {
 
   private static ImmutableSet<SkyKey> buildFrontierKeys(
       List<State<Label>> frontier,
-      Map<PackageIdentifier, DirectTargetHashFunction.PackageHashes> packages)
+      Map<PackageIdentifier, DirectTargetHashFunction.PackageHashes> packages,
+      boolean inlineSources)
       throws InterruptedException {
     if (packages.isEmpty()
         && frontier.size() >= MIN_PARALLEL_FRONTIER_KEYS
@@ -357,7 +383,8 @@ public final class TransitiveHashes {
         throw new InterruptedException();
       }
       SkyKey[] keys = new SkyKey[frontier.size()];
-      Arrays.parallelSetAll(keys, index -> DirectTargetHashFunction.key(frontier.get(index).key));
+      Arrays.parallelSetAll(
+          keys, index -> DirectTargetHashFunction.key(frontier.get(index).key, inlineSources));
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
@@ -366,7 +393,7 @@ public final class TransitiveHashes {
     ImmutableSet.Builder<SkyKey> keys = ImmutableSet.builderWithExpectedSize(frontier.size());
     for (State<Label> state : frontier) {
       if (getPackageHash(packages, state.key) == null) {
-        keys.add(DirectTargetHashFunction.key(state.key));
+        keys.add(DirectTargetHashFunction.key(state.key, inlineSources));
       }
     }
     return keys.build();

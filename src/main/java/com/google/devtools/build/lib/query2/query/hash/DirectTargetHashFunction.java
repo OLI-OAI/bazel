@@ -112,6 +112,10 @@ public final class DirectTargetHashFunction implements SkyFunction {
     return new Key(label);
   }
 
+  static Key key(Label label, boolean inlineSources) {
+    return inlineSources ? new SingleUseKey(label) : key(label);
+  }
+
   static SkyKey packageKey(PackageIdentifier packageId) {
     return PackageKey.interner.intern(new PackageKey(packageId));
   }
@@ -170,7 +174,7 @@ public final class DirectTargetHashFunction implements SkyFunction {
   }
 
   /** Key for {@link DirectTargetHashFunction}. */
-  public static final class Key extends AbstractSkyKey.WithCachedHashCode<Label> {
+  public static sealed class Key extends AbstractSkyKey.WithCachedHashCode<Label> {
     private Key(Label arg) {
       super(arg);
     }
@@ -178,6 +182,14 @@ public final class DirectTargetHashFunction implements SkyFunction {
     @Override
     public SkyFunctionName functionName() {
       return NAME;
+    }
+  }
+
+  // Separate key class so equality includes the dependency strategy. This remains a Key
+  // for the ordered result fast path. No extra field is required on each key.
+  private static final class SingleUseKey extends Key {
+    private SingleUseKey(Label arg) {
+      super(arg);
     }
   }
 
@@ -253,7 +265,7 @@ public final class DirectTargetHashFunction implements SkyFunction {
       throw new DirectTargetHashFunctionException(e);
     }
 
-    return computeTarget(target, skyKey instanceof Key, env);
+    return computeTarget(target, skyKey, env);
   }
 
   @Nullable
@@ -294,9 +306,10 @@ public final class DirectTargetHashFunction implements SkyFunction {
   }
 
   @Nullable
-  private Value computeTarget(Target target, boolean query, Environment env)
+  private Value computeTarget(Target target, SkyKey skyKey, Environment env)
       throws DirectTargetHashFunctionException, InterruptedException {
     Label label = target.getLabel();
+    boolean query = skyKey instanceof Key;
     var deps = query ? collectQueryDependencies(target) : null;
     Map<Label, byte[]> toolchainImplementationDigests = Map.of();
     if (target instanceof Rule rule && rule.getRuleClass().equals("toolchain")) {
@@ -337,10 +350,15 @@ public final class DirectTargetHashFunction implements SkyFunction {
       inputPath =
           RootedPath.toRootedPath(inputFile.getPackageMetadata().sourceRoot(), inputFile.getPath());
       try {
+        // Single-use queries already deduplicate by label. Depend on the FileValue
+        // directly in that case. Retain the digest node on incremental graphs so a
+        // package edit need not cause another read of every file in the package.
         fileDigest =
-            (SourceFileDigestFunction.Value)
-                env.getValueOrThrow(
-                    SourceFileDigestFunction.key(inputPath), IOException.class);
+            skyKey instanceof SingleUseKey
+                ? SourceFileDigestFunction.read(inputPath, env)
+                : (SourceFileDigestFunction.Value)
+                    env.getValueOrThrow(
+                        SourceFileDigestFunction.key(inputPath), IOException.class);
       } catch (IOException e) {
         throw new DirectTargetHashFunctionException(e);
       }
