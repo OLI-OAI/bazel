@@ -75,11 +75,20 @@ public final class Fingerprint implements BytesSink {
 
   /** Creates and initializes a new instance. */
   public Fingerprint(DigestHashFunction digestFunction) {
+    this(digestFunction, /* bufferSize= */ 1024);
+  }
+
+  private Fingerprint(DigestHashFunction digestFunction, int bufferSize) {
     messageDigest = digestFunction.newMessageDigest();
     codedOut =
         CodedOutputStream.newInstance(
             new DigestOutputStream(ByteStreams.nullOutputStream(), messageDigest),
-            /* bufferSize= */ 1024);
+            bufferSize);
+  }
+
+  /** For many short, independent fingerprints. Longer messages flush in chunks as usual. */
+  public static Fingerprint forShortInputs() {
+    return new Fingerprint(DigestHashFunction.SHA256, /* bufferSize= */ 256);
   }
 
   public Fingerprint() {

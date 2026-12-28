@@ -42,6 +42,24 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class FingerprintTest {
 
+  @Test
+  public void shortInputFingerprintMatchesDefaultAcrossFlushAndReset() {
+    Fingerprint normal = new Fingerprint();
+    Fingerprint small = Fingerprint.forShortInputs();
+    byte[] fileDigest = new byte[32];
+    for (int length = 0; length <= 2049; ++length) {
+      String label = "@@//pkg:" + "x".repeat(length);
+      normal.addString(label).addString("source file").addBytes(fileDigest);
+      small.addString(label).addString("source file").addBytes(fileDigest);
+      assertThat(small.digestAndReset()).isEqualTo(normal.digestAndReset());
+    }
+    String oversized = unicodeToInternal("åλ𝄞".repeat(4096));
+    normal.addString(oversized).addString("rule").addBytes(fileDigest);
+    small.addString(oversized).addString("rule").addBytes(fileDigest);
+    assertThat(small.digestAndReset()).isEqualTo(normal.digestAndReset());
+    assertThat(small.digestAndReset()).isEqualTo(normal.digestAndReset());
+  }
+
   private static void assertFingerprintsDiffer(List<String> list1, List<String>list2) {
     Fingerprint f1 = new Fingerprint();
     Fingerprint f1Latin1 = new Fingerprint();

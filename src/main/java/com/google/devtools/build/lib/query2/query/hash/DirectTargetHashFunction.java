@@ -288,7 +288,9 @@ public final class DirectTargetHashFunction implements SkyFunction {
       deps.remove(rule.getLabel());
       hashes.put(
           rule.getName(),
-          new Value(fingerprintTarget(rule).digestAndReset(), ImmutableList.copyOf(deps)));
+          new Value(
+              fingerprintTarget(rule, /* query= */ true).digestAndReset(),
+              ImmutableList.copyOf(deps)));
     }
     return new PackageHashes(hashes.buildOrThrow());
   }
@@ -349,7 +351,7 @@ public final class DirectTargetHashFunction implements SkyFunction {
       }
     }
 
-    var fp = fingerprintTarget(target);
+    var fp = fingerprintTarget(target, query);
     for (var implementation : toolchainImplementationDigests.entrySet()) {
       fp.addString("<toolchain implementation>");
       fp.addString(implementation.getKey().getUnambiguousCanonicalForm());
@@ -372,8 +374,9 @@ public final class DirectTargetHashFunction implements SkyFunction {
         target instanceof Rule rule && rule.getRuleClass().equals("toolchain_type"));
   }
 
-  private Fingerprint fingerprintTarget(Target target) {
-    var fp = new Fingerprint();
+  private Fingerprint fingerprintTarget(Target target, boolean query) {
+    // Most query inputs are a label, a kind and one digest. Avoid a 1 KiB buffer per target.
+    var fp = query ? Fingerprint.forShortInputs() : new Fingerprint();
     fp.addString(target.getLabel().getUnambiguousCanonicalForm());
     fp.addString(target.getTargetKind());
     if (target instanceof Rule rule) {
