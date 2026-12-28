@@ -80,6 +80,16 @@ public interface InputMetadataProvider {
   }
 
   /**
+   * Returns metadata if the input's zero-based position in the action suffices to look it up.
+   * A non-null result must match a successful {@link #getInputMetadata(ActionInput)} call.
+   * Otherwise the caller must perform the ordinary lookup, including any error handling.
+   */
+  @Nullable
+  default FileArtifactValue getInputMetadataIfAt(Artifact artifact, int position) {
+    return null;
+  }
+
+  /**
    * Returns already-collected metadata for an artifact at an exec path supplied as an action input,
    * or {@code null} if unavailable. This includes files under a tree artifact supplied as an action
    * input. This lookup does not read the filesystem or request dependencies from Skyframe.

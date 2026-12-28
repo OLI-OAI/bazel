@@ -230,6 +230,23 @@ public final class ActionInputMap implements InputMetadataProvider, RunfilesFile
 
   @Nullable
   @Override
+  public FileArtifactValue getInputMetadataIfAt(Artifact artifact, int position) {
+    // Input order often matches insertion order. Verify identity since discovery and pruning
+    // can change the order. A tree child can resolve through its parent even with a direct entry.
+    if (position >= 0
+        && position < size
+        && keys[position] == artifact
+        && !(artifact instanceof TreeFileArtifact)
+        && !(artifact instanceof FilesetArtifact)
+        && !(artifact instanceof RunfilesArtifact)
+        && values[position] instanceof FileArtifactValue value) {
+      return value;
+    }
+    return null;
+  }
+
+  @Nullable
+  @Override
   public FileArtifactValue getInputMetadataChecked(ActionInput input) {
     if (input instanceof RunfilesArtifact) {
       RunfilesArtifactValue runfilesMetadata = getRunfilesMetadata(input);

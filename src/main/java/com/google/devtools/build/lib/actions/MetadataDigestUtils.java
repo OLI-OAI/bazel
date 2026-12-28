@@ -55,14 +55,18 @@ public final class MetadataDigestUtils {
    * @param mdMap A collection of (execPath, FileArtifactValue) pairs. Values may be null.
    */
   public static byte[] fromMetadata(Map<PathFragment, FileArtifactValue> mdMap) {
-    return fromMetadata(mdMap.entrySet(), Map.Entry::getKey, Map.Entry::getValue);
+    return fromMetadata(mdMap.entrySet(), Map.Entry::getKey, (entry, position) -> entry.getValue());
+  }
+
+  /** Looks up metadata with the entry's zero-based position in iteration order. */
+  @FunctionalInterface
+  interface MetadataLookup<T> {
+    FileArtifactValue get(T entry, int position);
   }
 
   /** Computes an order-independent digest. Paths must be unique. Metadata may be null. */
   static <T> byte[] fromMetadata(
-      Collection<T> entries,
-      Function<T, PathFragment> path,
-      Function<T, FileArtifactValue> metadata) {
+      Collection<T> entries, Function<T, PathFragment> path, MetadataLookup<T> metadata) {
     if (entries.isEmpty()) {
       return new byte[1]; // reserve the empty string
     }
@@ -70,9 +74,10 @@ public final class MetadataDigestUtils {
     Fingerprint fp = new Fingerprint();
     byte[] result = new byte[fp.getDigestLength()];
     byte[] scratch = new byte[result.length];
+    int position = 0;
     for (T entry : entries) {
       fp.addPath(path.apply(entry));
-      FileArtifactValue md = metadata.apply(entry);
+      FileArtifactValue md = metadata.get(entry, position++);
       if (md != null) {
         md.addTo(fp);
       }

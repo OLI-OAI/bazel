@@ -286,10 +286,12 @@ public class ActionCacheChecker {
           MetadataDigestUtils.fromMetadata(
               inputs,
               Artifact::getExecPath,
-              input -> getInputMetadataMaybe(inputMetadataProvider, input)));
+              (input, position) -> getInputMetadataMaybe(inputMetadataProvider, input, position)));
     } else {
+      int position = 0;
       for (Artifact input : inputs) {
-        builder.addInputFile(input, getInputMetadataMaybe(inputMetadataProvider, input));
+        builder.addInputFile(
+            input, getInputMetadataMaybe(inputMetadataProvider, input, position++));
       }
     }
   }
@@ -681,22 +683,20 @@ public class ActionCacheChecker {
     return false;
   }
 
-  private static FileArtifactValue getInputMetadataOrConstant(
-      InputMetadataProvider inputMetadataProvider, Artifact artifact) throws IOException {
-    FileArtifactValue metadata = inputMetadataProvider.getInputMetadata(artifact);
-    return (metadata != null && artifact.isConstantMetadata())
-        ? FileArtifactValue.ConstantMetadataValue.INSTANCE
-        : metadata;
-  }
-
   // TODO(ulfjack): It's unclear to me why we're ignoring all IOExceptions. In some cases, we want
   // to trigger a re-execution, so we should catch the IOException explicitly there. In others, we
   // should propagate the exception, because it is unexpected (e.g., bad file system state).
   @Nullable
   private static FileArtifactValue getInputMetadataMaybe(
-      InputMetadataProvider inputMetadataProvider, Artifact artifact) {
+      InputMetadataProvider inputMetadataProvider, Artifact artifact, int position) {
+    FileArtifactValue metadata = inputMetadataProvider.getInputMetadataIfAt(artifact, position);
     try {
-      return getInputMetadataOrConstant(inputMetadataProvider, artifact);
+      if (metadata == null) {
+        metadata = inputMetadataProvider.getInputMetadata(artifact);
+      }
+      return metadata != null && artifact.isConstantMetadata()
+          ? FileArtifactValue.ConstantMetadataValue.INSTANCE
+          : metadata;
     } catch (IOException e) {
       return null;
     }
@@ -814,8 +814,10 @@ public class ActionCacheChecker {
               && !schedulingDependencies.isEmpty()
               && !schedulingDependencies.isSingleton();
 
+      int position = 0;
       for (Artifact input : action.getInputs().toList()) {
-        FileArtifactValue metadata = getInputMetadataMaybe(inputMetadataProvider, input);
+        FileArtifactValue metadata =
+            getInputMetadataMaybe(inputMetadataProvider, input, position++);
         if (!excludePathsFromActionCache.contains(input)) {
           boolean isSchedulingDep =
               canTagSchedulingDeps && discoveredSchedulingDependencies.contains(input);

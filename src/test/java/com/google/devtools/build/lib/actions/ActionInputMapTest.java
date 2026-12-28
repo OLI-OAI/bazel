@@ -87,6 +87,7 @@ public final class ActionInputMapTest {
     assertThat(map.getInput(a.getExecPath())).isSameInstanceAs(direct);
     assertThat(map.getInput(b.getExecPath())).isSameInstanceAs(b);
     assertThat(map.getDeclaredInputMetadata(a)).isEqualTo(TestMetadata.create(9));
+    assertThat(map.getInputMetadataIfAt(b, 1)).isNull();
     assertThat(map.getInputMetadata(b)).isEqualTo(TestMetadata.create(1));
     assertThat(map.getMetadata(c.getExecPath())).isEqualTo(TestMetadata.create(1));
 
@@ -136,6 +137,49 @@ public final class ActionInputMapTest {
     assertContains("/abc/def", 5);
     assertThat(map.getMetadata(PathFragment.create("blah"))).isNull();
     assertThat(map.getInput(PathFragment.create("blah"))).isNull();
+  }
+
+  @Test
+  public void getInputMetadataIfAt_requiresExactKeyAtCurrentPosition() {
+    Artifact a = ActionsTestUtil.createArtifact(artifactRoot, "a");
+    Artifact b = ActionsTestUtil.createArtifact(artifactRoot, "b");
+    FileArtifactValue value = TestMetadata.create(1);
+    map.put(a, value);
+    map.put(b, TestMetadata.create(2)); // Resizes the map.
+
+    assertThat(map.getInputMetadataIfAt(a, 0)).isSameInstanceAs(value);
+    assertThat(map.getInputMetadataIfAt(a, 1)).isNull();
+    assertThat(map.getInputMetadataIfAt(a, -1)).isNull();
+    assertThat(map.getInputMetadataIfAt(a, 2)).isNull();
+    Artifact alias = ActionsTestUtil.createArtifact(artifactRoot, "a");
+    assertThat(map.getInputMetadataIfAt(alias, 0)).isNull();
+    assertThat(map.getInputMetadata(alias)).isSameInstanceAs(value);
+
+    map.clear();
+    assertThat(map.getInputMetadataIfAt(a, 0)).isNull();
+  }
+
+  @Test
+  public void getInputMetadataIfAt_treeChildDefersToParent() {
+    TreeArtifact tree = createTreeArtifact("tree");
+    TreeFileArtifact child = TreeFileArtifact.createTreeOutput(tree, "file");
+    FileArtifactValue fromTree = TestMetadata.create(1);
+    map.put(child, TestMetadata.create(2));
+    map.putTreeArtifact(tree, TreeArtifactValue.newBuilder(tree).putChild(child, fromTree).build());
+
+    assertThat(map.getInputMetadataIfAt(child, 0)).isNull();
+    assertThat(map.getInputMetadata(child)).isSameInstanceAs(fromTree);
+  }
+
+  @Test
+  public void getInputMetadataIfAt_filesetUsesFilesetMetadata() {
+    var fileset = ActionsTestUtil.createFilesetArtifact(artifactRoot, "bazel-out/fileset");
+    map.put(fileset, TestMetadata.create(1));
+    map.putFileset(fileset, FilesetOutputTree.EMPTY);
+
+    assertThat(map.getInputMetadataIfAt(fileset, 0)).isNull();
+    assertThat(map.getInputMetadata(fileset))
+        .isSameInstanceAs(FilesetOutputTree.EMPTY.getMetadata());
   }
 
   @Test

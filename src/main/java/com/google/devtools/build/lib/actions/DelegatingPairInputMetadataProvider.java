@@ -35,6 +35,14 @@ public final class DelegatingPairInputMetadataProvider implements InputMetadataP
     this.secondary = secondary;
   }
 
+  @Nullable
+  @Override
+  public FileArtifactValue getInputMetadataIfAt(Artifact artifact, int position) {
+    // A secondary hit alone cannot rule out an overriding primary entry.
+    FileArtifactValue value = primary.getInputMetadataIfAt(artifact, position);
+    return value == FileArtifactValue.MISSING_FILE_MARKER ? null : value;
+  }
+
   @Override
   public FileArtifactValue getInputMetadataChecked(ActionInput input)
       throws InterruptedException, IOException, MissingDepExecException {

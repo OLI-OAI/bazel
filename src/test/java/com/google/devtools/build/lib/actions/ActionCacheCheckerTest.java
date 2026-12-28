@@ -22,9 +22,11 @@ import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.createT
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.readContent;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.writeIsoLatin1;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -2101,6 +2103,83 @@ public final class ActionCacheCheckerTest {
         "salt",
         OutputPermissions.READONLY,
         /* useArchivedTreeArtifacts= */ false);
+  }
+
+  @Test
+  public void cacheCheck_inputOrderDiffersFromMapOrder(@TestParameter boolean splitInputs)
+      throws Exception {
+    Artifact a = createArtifact(artifactRoot, "a");
+    Artifact b = createArtifact(artifactRoot, "b");
+    Artifact output = createArtifact(artifactRoot, "out");
+    writeContentAsLatin1(output.getPath(), "output");
+    var action = new NullAction(ImmutableList.of(a, b), output);
+    var primary = new ActionInputMap(2);
+    var secondary = new ActionInputMap(2);
+    var provider =
+        new DelegatingPairInputMetadataProvider(
+            new ActionInputMetadataProvider(primary), secondary);
+    var aValue = createRemoteMetadata("a");
+    var bValue = createRemoteMetadata("b");
+    primary.put(a, aValue);
+    primary.put(b, bValue);
+    runAction(action, provider, new FakeInputMetadataHandler());
+
+    // The secondary has a matching position for a, but the primary still takes precedence.
+    primary.clear();
+    secondary.put(a, createRemoteMetadata("shadowed"));
+    (splitInputs ? secondary : primary).put(b, bValue);
+    primary.put(a, aValue);
+    assertThat(provider.canProveUniqueExecPaths(ImmutableList.of(a, b))).isEqualTo(!splitInputs);
+    var lookups = mock(InputMetadataProvider.class, delegatesTo(provider));
+    runAction(action, lookups, new FakeInputMetadataHandler());
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+    verify(lookups).getInputMetadataIfAt(a, 0);
+    verify(lookups).getInputMetadataIfAt(b, 1);
+    if (splitInputs) {
+      verify(lookups, never()).getInputMetadata(a);
+    }
+    verify(lookups).getInputMetadata(b);
+
+    primary.clear();
+    primary.put(a, createRemoteMetadata("changed"));
+    primary.put(b, bValue);
+    runAction(action, provider, new FakeInputMetadataHandler());
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
+  }
+
+  @Test
+  public void cacheCheck_missingMarkerPreservesProviderSemantics() throws Exception {
+    Artifact input = createArtifact(artifactRoot, "input");
+    Artifact output = createArtifact(artifactRoot, "out");
+    writeContentAsLatin1(output.getPath(), "output");
+    var action = new NullAction(ImmutableList.of(input), output);
+    var primary = new ActionInputMap(1);
+    primary.put(input, FileArtifactValue.MISSING_FILE_MARKER);
+    var secondary = new ActionInputMap(1);
+    secondary.put(input, createRemoteMetadata("present"));
+
+    runAction(action, secondary, new FakeInputMetadataHandler());
+    // A raw missing marker allows the pair to fall back to the secondary.
+    var raw = new DelegatingPairInputMetadataProvider(primary, secondary);
+    runAction(action, raw, new FakeInputMetadataHandler());
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    // The wrapper throws FileNotFoundException instead, so the checker must see a missing input.
+    var checked = new ActionInputMetadataProvider(primary);
+    assertThat(checked.getInputMetadataIfAt(input, 0)).isNull();
+    var wrapped = new DelegatingPairInputMetadataProvider(checked, secondary);
+    runAction(action, wrapped, new FakeInputMetadataHandler());
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
   }
 
   @Test

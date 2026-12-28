@@ -80,6 +80,14 @@ public final class ActionInputMetadataProvider implements InputMetadataProvider 
 
   @Nullable
   @Override
+  public FileArtifactValue getInputMetadataIfAt(Artifact artifact, int position) {
+    FileArtifactValue value = inputArtifactData.getInputMetadataIfAt(artifact, position);
+    // Leave missing files and fileset fallback to getInputMetadataChecked.
+    return FileArtifactValue.MISSING_FILE_MARKER.equals(value) ? null : value;
+  }
+
+  @Nullable
+  @Override
   public FileArtifactValue getInputMetadataChecked(ActionInput actionInput) throws IOException {
     if (!(actionInput instanceof Artifact artifact)) {
       return null;
