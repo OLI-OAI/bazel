@@ -492,12 +492,20 @@ public final class FilesystemValueCheckerTest {
         .containsExactly(actionLookupData(1));
   }
 
+  @Test
+  public void getDirtyActionValues_nullActionsAreDirtyAndNonActionsAreIgnored() throws Exception {
+    Map<SkyKey, SkyValue> values = new HashMap<>();
+    values.put(ACTION_LOOKUP_DATA, null);
+    values.put(ACTION_LOOKUP_DATA.getActionLookupKey(), null);
+    assertThat(getDirtyActionValues(values)).containsExactly(ACTION_LOOKUP_DATA);
+  }
+
   private Collection<SkyKey> getDirtyActionValues(ActionExecutionValue actionExecutionValue)
       throws InterruptedException {
     return getDirtyActionValues(ImmutableMap.of(ACTION_LOOKUP_DATA, actionExecutionValue));
   }
 
-  private Collection<SkyKey> getDirtyActionValues(ImmutableMap<SkyKey, SkyValue> valuesMap)
+  private Collection<SkyKey> getDirtyActionValues(Map<SkyKey, SkyValue> valuesMap)
       throws InterruptedException {
     return new FilesystemValueChecker(
             /* tsgm= */ null,

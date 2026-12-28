@@ -301,16 +301,15 @@ public class FilesystemValueChecker {
     return dirtyKeys;
   }
 
-  @SuppressWarnings("unchecked")
   private Collection<List<Map.Entry<SkyKey, ActionExecutionValue>>> batchActionKeysIntoShards(
       int numShards, Map<SkyKey, SkyValue> valuesMap) {
-    return (Collection)
-        valuesMap.entrySet().stream()
-            .parallel()
-            .filter(e -> ACTION_FILTER.apply(e.getKey()))
-            .map(e -> (Map.Entry<?, ?>) e)
-            .collect(groupingByConcurrent(k -> ThreadLocalRandom.current().nextInt(numShards)))
-            .values();
+    // The graph exposes a transformed view. Avoid creating entry wrappers for non-action keys.
+    // An action value may be null. Maps.immutableEntry preserves it.
+    return valuesMap.keySet().parallelStream()
+        .filter(ACTION_FILTER::apply)
+        .map(key -> Maps.immutableEntry(key, (ActionExecutionValue) valuesMap.get(key)))
+        .collect(groupingByConcurrent(k -> ThreadLocalRandom.current().nextInt(numShards)))
+        .values();
   }
 
   private Runnable batchStatJob(
