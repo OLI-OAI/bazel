@@ -132,17 +132,35 @@ public class GlobCache {
       return true;
     }
 
+    DirectoryState state = filesystemOps.readdirPaths.get(directory);
+    if (state != null && state != DirectoryState.UNCHECKED) {
+      return state == DirectoryState.TRAVERSE;
+    }
+
     PathFragment subPackagePath =
         packageId.getPackageFragment().getRelative(directory.relativeTo(packageDirectory));
 
     if (ignoredSubdirectories.matchingEntry(subPackagePath) != null) {
-      return false;
+      state = DirectoryState.IGNORED;
+    } else if (isSubPackage(PackageIdentifier.create(packageId.getRepository(), subPackagePath))) {
+      state = DirectoryState.SUBPACKAGE;
+    } else {
+      state = DirectoryState.TRAVERSE;
     }
 
-    return !isSubPackage(PackageIdentifier.create(packageId.getRepository(), subPackagePath));
+    // UnixGlob calls readdir before this check for wildcards. Never add a key here:
+    // literal components can reach this method without a read, and the key count is
+    // part of the package's filesystem operation cost.
+    filesystemOps.readdirPaths.replace(directory, DirectoryState.UNCHECKED, state);
+    return state == DirectoryState.TRAVERSE;
   }
 
   private boolean isSubPackage(Path directory) {
+    DirectoryState state = filesystemOps.readdirPaths.get(directory);
+    if (state == DirectoryState.TRAVERSE || state == DirectoryState.SUBPACKAGE) {
+      return state == DirectoryState.SUBPACKAGE;
+    }
+    // An ignored directory can still be a package. Preserve the inclusion check.
     return isSubPackage(
         PackageIdentifier.create(
             packageId.getRepository(),
@@ -364,6 +382,15 @@ public class GlobCache {
     }
   }
 
+  // Scoped to one GlobCache. The ignored paths and caching package locator are
+  // fixed for that evaluation, so concurrent checks may publish the same result.
+  private enum DirectoryState {
+    UNCHECKED,
+    IGNORED,
+    SUBPACKAGE,
+    TRAVERSE
+  }
+
   /**
    * A {@link FilesystemOps} implementation that delegates to a {@link SyscallCache} but also
    * computes a total cost of the unique filesystem operations (regardless or not if there were
@@ -375,7 +402,8 @@ public class GlobCache {
   private static class CountingFilesystemOps implements FilesystemOps {
     private final SyscallCache syscallCache;
     private final ConcurrentHashMap<Path, Boolean> statPaths = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Path, Boolean> readdirPaths = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Path, DirectoryState> readdirPaths =
+        new ConcurrentHashMap<>();
     private final LongAdder direntCount = new LongAdder();
 
     private CountingFilesystemOps(SyscallCache syscallCache) {
@@ -391,7 +419,7 @@ public class GlobCache {
 
     @Override
     public Collection<Dirent> readdir(Path path) throws IOException {
-      boolean uniqueOp = readdirPaths.putIfAbsent(path, Boolean.TRUE) == null;
+      boolean uniqueOp = readdirPaths.putIfAbsent(path, DirectoryState.UNCHECKED) == null;
       Collection<Dirent> result = syscallCache.readdir(path);
       if (uniqueOp) {
         direntCount.add(result.size());

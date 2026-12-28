@@ -398,6 +398,36 @@ public class GlobCacheTest {
     assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(5L);
   }
 
+  @Test
+  public void literalPaths_doNotRegisterAnExtraDirectoryRead() throws Exception {
+    assertThat(cache.getGlobUnsorted("foo/first.js")).containsExactly("foo/first.js");
+    // Root, foo, foo/first.js. None of these paths require readdir.
+    assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(3L);
+    assertThat(cache.getGlobUnsorted("foo/*.js")).containsExactly("foo/first.js", "foo/second.js");
+    // The stat set is unchanged. One directory read and two entries are added.
+    assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(6L);
+  }
+
+  @Test
+  public void ignoredDirectory_usesSeparatePackageTestForInclusion() throws Exception {
+    createCache(PathFragment.create("isolated/foo"), PathFragment.create("isolated/sub"));
+    assertThat(cache.getGlobUnsorted("foo/*.js")).isEmpty();
+    assertThat(cache.getGlobUnsorted("sub/*.js")).isEmpty();
+    assertThat(cache.getGlobUnsorted("*", Globber.Operation.SUBPACKAGES)).containsExactly("sub");
+    assertThat(cache.getGlobUnsorted("*", Globber.Operation.FILES_AND_DIRS)).contains("foo");
+    assertThat(cache.getGlobUnsorted("*", Globber.Operation.FILES_AND_DIRS)).doesNotContain("sub");
+  }
+
+  @Test
+  public void overlappingGlobKinds_keepPackageBoundaries() throws Exception {
+    var files = cache.getGlobUnsortedAsync("**/*.js", Globber.Operation.FILES);
+    var modules = cache.getGlobUnsortedAsync("**", Globber.Operation.SUBPACKAGES);
+    var nested = cache.getGlobUnsortedAsync("**/sub/**", Globber.Operation.SUBPACKAGES);
+    assertThat(files.get()).hasSize(6);
+    assertPathsAre(modules.get(), "/workspace/isolated/sub");
+    assertPathsAre(nested.get(), "/workspace/isolated/sub");
+  }
+
   private void assertEmpty(Collection<?> glob) {
     assertThat(glob).isEmpty();
   }
