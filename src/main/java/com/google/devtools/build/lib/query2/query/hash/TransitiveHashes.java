@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.packages.BuildFileNotFoundException;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -313,6 +314,33 @@ public final class TransitiveHashes {
     }
   }
 
+  // Emit Label.getUnambiguousCanonicalForm() in SDG1's one-byte encoding without
+  // building another copy of the label. Keep the fallback for non-visible repos.
+  private static void writeProvenanceLabel(DataOutputStream out, Label label) throws IOException {
+    var repository = label.getRepository();
+    String repo = repository.getName();
+    String pkg = label.getPackageName();
+    String name = label.getName();
+    if (!repository.isVisible()
+        || StringUnsafe.getCoder(repo) != StringUnsafe.LATIN1
+        || StringUnsafe.getCoder(pkg) != StringUnsafe.LATIN1
+        || StringUnsafe.getCoder(name) != StringUnsafe.LATIN1) {
+      String canonical = label.getUnambiguousCanonicalForm();
+      out.writeInt(canonical.length());
+      out.writeBytes(canonical);
+      return;
+    }
+    out.writeInt(5 + repo.length() + pkg.length() + name.length());
+    out.writeShort(0x4040); // @@
+    if (!repo.isEmpty()) {
+      out.write(StringUnsafe.getInternalStringBytes(repo));
+    }
+    out.writeShort(0x2f2f); // //
+    out.write(StringUnsafe.getInternalStringBytes(pkg));
+    out.writeByte(':');
+    out.write(StringUnsafe.getInternalStringBytes(name));
+  }
+
   private static void writeProvenanceFile(
       Path file, Collection<State<Label>> graph, List<State<Label>> edges, boolean includeEdges)
       throws IOException {
@@ -328,9 +356,7 @@ public final class TransitiveHashes {
       out.writeInt(includeEdges ? 1 : 0);
       out.writeInt(graph.size());
       for (State<Label> state : graph) {
-        String label = state.key.getUnambiguousCanonicalForm();
-        out.writeInt(label.length());
-        out.writeBytes(label); // Bazel internal strings store one byte per character.
+        writeProvenanceLabel(out, state.key);
         byte[] direct = state.directHash;
         out.writeBoolean(direct != null);
         if (direct != null) {

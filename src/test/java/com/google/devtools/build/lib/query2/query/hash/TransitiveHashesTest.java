@@ -18,12 +18,21 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.skyframe.EvaluationResult;
+import com.google.devtools.build.skyframe.SkyValue;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
@@ -173,5 +182,61 @@ public final class TransitiveHashesTest {
       }
     }
     assertThat(hashes().get("n0")).isNotNull();
+  }
+
+  @Rule public final TemporaryFolder scratch = new TemporaryFolder();
+
+  @Test
+  public void provenanceMatchesCanonicalLabelsWithAndWithoutEdges() throws Exception {
+    var hidden =
+        RepositoryName.createUnvalidated("missing").toNonVisible(RepositoryName.MAIN);
+    Label first = Label.parseCanonicalUnchecked("//:root");
+    Label dependency = Label.parseCanonicalUnchecked("@@repo+//p/q:dir/a\u00c3\u00a9");
+    Label absent =
+        Label.create(
+            PackageIdentifier.create(hidden, first.getPackageIdentifier().getPackageFragment()),
+            "missing");
+    var labels = ImmutableList.of(first, dependency, absent);
+    var direct = new byte[32];
+    direct[0] = 42;
+    TransitiveHashes.Evaluator evaluator =
+        keys -> {
+          var result = EvaluationResult.<SkyValue>builder();
+          for (var key : keys) {
+            if (!absent.equals(key.argument())) {
+              ImmutableList<Label> dependencies =
+                  first.equals(key.argument()) ? ImmutableList.of(dependency) : ImmutableList.of();
+              result.addResult(key, new DirectTargetHashFunction.Value(direct, dependencies));
+            }
+          }
+          return result.build();
+        };
+    for (boolean edges : new boolean[] {false, true}) {
+      var output = scratch.newFile().toPath();
+      TransitiveHashes.compute(labels, evaluator, unused -> {}, false, false, output, edges, null);
+
+      var expected = new ByteArrayOutputStream();
+      try (var out = new DataOutputStream(expected)) {
+        out.writeInt(0x53444731);
+        out.writeInt(edges ? 1 : 0);
+        out.writeInt(labels.size());
+        for (Label label : labels) {
+          String canonical = label.getUnambiguousCanonicalForm();
+          out.writeInt(canonical.length());
+          out.writeBytes(canonical);
+          out.writeBoolean(!label.equals(absent));
+          if (!label.equals(absent)) {
+            out.write(direct);
+          }
+          if (edges) {
+            out.writeInt(label.equals(first) ? 1 : 0);
+            if (label.equals(first)) {
+              out.writeInt(1);
+            }
+          }
+        }
+      }
+      assertThat(Files.readAllBytes(output)).isEqualTo(expected.toByteArray());
+    }
   }
 }
