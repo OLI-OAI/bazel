@@ -145,13 +145,14 @@ public class StreamedProtoOutputFormatter extends ProtoOutputFormatter
         throws IOException, InterruptedException {
       // Only this thread writes. Draining futures from the front preserves input order even when
       // later chunks finish first. The bounded deque also stops consuming input when output lags.
-      Deque<Future<byte[]>> pendingChunks = new ArrayDeque<>();
+      Deque<Future<Chunk>> pendingChunks = new ArrayDeque<>();
       try {
         for (List<Target> targets : Iterables.partition(partialResult, TARGETS_PER_CHUNK)) {
-          if (pendingChunks.size() == maxPendingChunks) {
-            writeChunk(pendingChunks.removeFirst());
-          }
-          pendingChunks.addLast(executor.submit(() -> serializeChunk(targets)));
+          Chunk chunk =
+              pendingChunks.size() == maxPendingChunks
+                  ? writeChunk(pendingChunks.removeFirst())
+                  : new Chunk();
+          pendingChunks.addLast(executor.submit(() -> serializeChunk(targets, chunk)));
         }
         while (!pendingChunks.isEmpty()) {
           writeChunk(pendingChunks.removeFirst());
@@ -161,12 +162,31 @@ public class StreamedProtoOutputFormatter extends ProtoOutputFormatter
       }
     }
 
-    private byte[] serializeChunk(List<Target> targets) throws IOException, InterruptedException {
-      // Serialization is part of the measured bottleneck, and bytes retain less live object graph
-      // than completed Build.Target protos while they wait for ordered output. Target proto sizes
-      // vary substantially, so a workload-specific initial capacity could overallocate heavily.
-      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-      CodedOutputStream codedOut = CodedOutputStream.newInstance(bytes);
+    // Owned by one worker until its Future completes, then by the ordered writer.
+    // Do not keep a large backing array alive after an unusually large chunk.
+    private static final class Chunk extends ByteArrayOutputStream {
+      private static final int MAX_REUSABLE_CAPACITY = 64 * 1024;
+      private final CodedOutputStream codedOut = CodedOutputStream.newInstance(this);
+
+      // A stalled consumer can hold all completed chunks. Keep their large
+      // arrays exact-sized without copying the ordinary reusable buffers.
+      void trimOversized() {
+        if (buf.length > MAX_REUSABLE_CAPACITY && count < buf.length) {
+          buf = toByteArray();
+        }
+      }
+
+      void recycle() {
+        reset();
+        if (buf.length > MAX_REUSABLE_CAPACITY) {
+          buf = new byte[32];
+        }
+      }
+    }
+
+    private Chunk serializeChunk(List<Target> targets, Chunk chunk)
+        throws IOException, InterruptedException {
+      CodedOutputStream codedOut = chunk.codedOut;
       for (Target target : targets) {
         if (Thread.interrupted()) {
           throw new InterruptedException();
@@ -177,17 +197,21 @@ public class StreamedProtoOutputFormatter extends ProtoOutputFormatter
                 : toTargetWithHash(target, labelPrinter, hashes.get(target.getLabel())));
       }
       codedOut.flush();
-      return bytes.toByteArray();
+      chunk.trimOversized();
+      return chunk;
     }
 
-    private void writeChunk(Future<byte[]> chunk) throws IOException, InterruptedException {
+    private Chunk writeChunk(Future<Chunk> future) throws IOException, InterruptedException {
       // Future.get() can return a completed chunk even when the writer has been interrupted.
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
-      out.write(
+      Chunk chunk =
           MoreFutures.waitForFutureAndGetWithCheckedException(
-              chunk, /* cancelOnInterrupt= */ true, IOException.class));
+              future, /* cancelOnInterrupt= */ true, IOException.class);
+      chunk.writeTo(out);
+      chunk.recycle();
+      return chunk;
     }
 
     @Override

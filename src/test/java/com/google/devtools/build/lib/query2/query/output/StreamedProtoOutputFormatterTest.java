@@ -221,6 +221,41 @@ public final class StreamedProtoOutputFormatterTest extends PackageLoadingTestCa
   }
 
   @Test
+  public void hashedOutputRecyclesOversizedChunkWithoutLeakingPreviousRecord() throws Exception {
+    QueryOptions queryOptions = options();
+    int chunkSize = StreamedProtoOutputFormatter.TARGETS_PER_CHUNK;
+    // The first chunk is oversized. Later chunks reuse each of the eight possible slots.
+    ImmutableList<Target> targets =
+        ImmutableList.<Target>builder()
+            .add(ruleB)
+            .addAll(repeatTargets(20 * chunkSize, ruleA))
+            .add(ruleB, ruleA)
+            .build();
+    ByteString digest = ByteString.copyFrom(new byte[250001]);
+    var hashes = Maps.asMap(ImmutableSet.of(ruleB.getLabel()), unused -> digest);
+    byte[] plain =
+        format(
+            new StreamedProtoOutputFormatter(),
+            queryOptions,
+            AspectResolver.Mode.CONSERVATIVE,
+            targets);
+    ByteArrayOutputStream expected = new ByteArrayOutputStream();
+    int index = 0;
+    for (Build.Target record : parseTargets(plain)) {
+      if (targets.get(index++).equals(ruleB)) {
+        record = record.toBuilder().setTransitiveHash(digest).build();
+      }
+      record.writeDelimitedTo(expected);
+    }
+
+    ByteArrayOutputStream actual = new ByteArrayOutputStream();
+    hashedFormatter(queryOptions)
+        .writeHashedTargets(targets, LabelPrinter.legacy(), hashes, actual);
+    assertThat(actual.toByteArray()).isEqualTo(expected.toByteArray());
+    assertNoParallelOutputThreads();
+  }
+
+  @Test
   public void interruptBetweenCompletedHashChunksStopsWriting() throws Exception {
     int workers = Math.min(4, Runtime.getRuntime().availableProcessors());
     assumeTrue(workers > 1);
