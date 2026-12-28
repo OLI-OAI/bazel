@@ -64,7 +64,10 @@ def _bazel_build_deps(ctx):
     repo_cache_tar(
         name = "bootstrap_repo_cache",
         repos = DIST_ARCHIVE_REPOS,
-        artifacts = DIST_ARCHIVE_ARTIFACTS | _RUST_BOOTSTRAP_ARTIFACTS,
+        artifacts = DIST_ARCHIVE_ARTIFACTS | _RUST_BOOTSTRAP_ARTIFACTS | {
+            # Keep the patched TAR source available to stage 2 of offline bootstrap.
+            "https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.26.1/commons-compress-1.26.1-sources.jar": "sha256-dnxeOeuT98RgkmJ4oqp6fOwUaqHzL4tmZKVqz9zC6BI=",
+        },
         dirname = "derived/repository_cache",
         lockfiles = [
             "//:MODULE.bazel.lock",

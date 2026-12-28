@@ -22,6 +22,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
@@ -33,6 +34,7 @@ import com.google.devtools.build.lib.vfs.util.FileSystems;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -160,6 +162,69 @@ public class CompressedTarFunctionTest {
 
     Path innerDir = outputDir.getRelative(INNER_FOLDER_NAME);
     assertThat(innerDir.getRelative("renamedFile").exists()).isTrue();
+  }
+
+  @Test
+  public void filteredEntryReadBufferIsPrivateUntilReadReturns() throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path path = fs.getPath("/nested.tar");
+    try (TarArchiveOutputStream tar = new TarArchiveOutputStream(path.getOutputStream())) {
+      for (String name : new String[] {"ignored", "keep/result"}) {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(3);
+        tar.putArchiveEntry(entry);
+        tar.write("abc".getBytes(UTF_8));
+        tar.closeArchiveEntry();
+      }
+    }
+
+    // Force interleaving without a scheduler race. A decompressor can still use the read
+    // buffer for its checksum even though the calling TAR reader discards the entry.
+    DecompressorDescriptor nested =
+        DecompressorDescriptor.builder()
+            .setArchivePath(path)
+            .setDestinationPath(fs.getPath("/nested"))
+            .setPrefix("keep")
+            .build();
+    CompressedTarFunction outer =
+        new CompressedTarFunction() {
+          @Override
+          protected InputStream getDecompressorStream(BufferedInputStream source) {
+            return new FilterInputStream(source) {
+              private long offset;
+
+              @Override
+              public int read(byte[] buffer, int start, int length) throws IOException {
+                int count = super.read(buffer, start, length);
+                if (offset == 512 && count > 0) { // First payload, after the TAR header.
+                  byte first = buffer[start];
+                  try {
+                    TarFunction.INSTANCE.decompress(nested);
+                  } catch (RepositoryFunctionException e) {
+                    throw new IOException(e);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                  }
+                  assertWithMessage("nested extraction modified in-flight bytes")
+                      .that(buffer[start])
+                      .isEqualTo(first);
+                }
+                offset += count;
+                return count;
+              }
+            };
+          }
+        };
+    outer.decompress(
+        DecompressorDescriptor.builder()
+            .setArchivePath(path)
+            .setDestinationPath(fs.getPath("/outer"))
+            .setPrefix("keep")
+            .build());
+
+    assertThat(fs.getPath("/nested/result").exists()).isTrue();
+    assertThat(fs.getPath("/outer/result").exists()).isTrue();
   }
 
   private Path decompress(DecompressorDescriptor descriptor) throws Exception {

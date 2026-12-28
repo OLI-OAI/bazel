@@ -556,6 +556,19 @@ osx.frameworks(names = [
     "SystemConfiguration",
 ])
 
+# Backport TAR skip reuse without changing the Maven dependency graph.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "commons_compress_tar_src",
+    build_file_content = 'exports_files(["TarArchiveInputStream.java"])',
+    patch_strip = 1,
+    patches = ["//third_party:compress-tar.patch"],
+    sha256 = "767c5e39eb93f7c460926278a2aa7a7cec146aa1f32f8b6664a56acfdcc2e812",
+    strip_prefix = "org/apache/commons/compress/archivers/tar",
+    type = "zip",
+    urls = ["https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.26.1/commons-compress-1.26.1-sources.jar"],
+)
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 # DO NOT UPDATE the jq versions, they are used to verify compatibility with old and new versions.

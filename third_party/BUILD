@@ -1,6 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_import", "java_library", "java_plugin")
 load("@rules_license//rules:license.bzl", "license")
 load("//src/tools/bzlmod:utils.bzl", "get_repo_root")
+load("//third_party:compress.bzl", "compress_jar")
 load("//tools/build_defs/proguard:proguard.bzl", "proguard_jar")
 load("//tools/distributions:distribution_rules.bzl", "distrib_jar_filegroup", "distrib_java_import")
 
@@ -98,9 +99,10 @@ alias(
     actual = "@maven//:commons_lang_commons_lang",
 )
 
-alias(
+compress_jar(
     name = "apache_commons_compress",
-    actual = "@maven//:org_apache_commons_commons_compress",
+    src = "@commons_compress_tar_src//:TarArchiveInputStream.java",
+    upstream = "@maven//:org_apache_commons_commons_compress",
 )
 
 alias(

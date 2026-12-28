@@ -1,0 +1,44 @@
+--- a/TarArchiveInputStream.java
++++ b/TarArchiveInputStream.java
+@@ -86,4 +86,13 @@
+     private final byte[] recordBuffer;
+
++    // Bazel backport: preserve Commons IO's 8 KiB read sizes. A decompressor
++    // may still be checksumming the data when a second stream begins a read.
++    private final byte[] discard = new byte[8192];
++    private final java.util.function.Supplier<byte[]> discardBytes = () -> discard;
++
++    private long drain(final InputStream input, final long count) throws IOException {
++        return org.apache.commons.io.IOUtils.skip(input, count, discardBytes);
++    }
++
+     /** The size of a block. */
+     private final int blockSize;
+@@ -315,5 +324,5 @@
+         final long bytesReadOfLastBlock = getBytesRead() % blockSize;
+         if (bytesReadOfLastBlock > 0) {
+-            count(IOUtils.skip(in, blockSize - bytesReadOfLastBlock));
++            count(drain(in, blockSize - bytesReadOfLastBlock));
+         }
+     }
+@@ -407,5 +416,5 @@
+         if (currEntry != null) {
+             /* Skip will only go to the end of the current entry */
+-            IOUtils.skip(this, Long.MAX_VALUE);
++            drain(this, Long.MAX_VALUE);
+
+             /* skip to the end of the last record */
+@@ -778,5 +787,5 @@
+
+         if (!currEntry.isSparse()) {
+-            skipped = IOUtils.skip(in, numToSkip);
++            skipped = drain(in, numToSkip);
+             // for non-sparse entry, we should get the bytes actually skipped bytes along with
+             // inputStream.available() if inputStream is instance of FileInputStream
+@@ -801,5 +810,5 @@
+             final long numRecords = this.entrySize / getRecordSize() + 1;
+             final long padding = numRecords * getRecordSize() - this.entrySize;
+-            long skipped = IOUtils.skip(in, padding);
++            long skipped = drain(in, padding);
+
+             skipped = getActuallySkipped(available, skipped, padding);
