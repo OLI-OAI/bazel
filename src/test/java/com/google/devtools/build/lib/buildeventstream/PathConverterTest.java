@@ -36,4 +36,20 @@ public class PathConverterTest {
     assertThat(FileUriPathConverter.pathToUriString("C:/Temp/Foo Bar.txt"))
         .isEqualTo("file:///C:/Temp/Foo%20Bar.txt");
   }
+
+  @Test
+  public void pathConversionMatchesJavaUri() throws Exception {
+    for (String path : new String[] {"", "/", "//host/share", "C:/A B", "/a-._~/9", "/é/%2F?#"}) {
+      checkPath(path);
+    }
+    for (char c = 0; c < 128; c++) {
+      checkPath("/root/" + c + "/file");
+    }
+  }
+
+  private static void checkPath(String path) throws Exception {
+    String absolute = path.startsWith("/") ? path : "/" + path;
+    assertThat(FileUriPathConverter.pathToUriString(path))
+        .isEqualTo(new java.net.URI("file", "", absolute, null, null).toString());
+  }
 }

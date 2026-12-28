@@ -59,6 +59,10 @@ public interface PathConverter {
         // On Windows URI's need to start with a '/'. i.e. C:\Foo\Bar would be file:///C:/Foo/Bar
         path = "/" + path;
       }
+      // Slash and RFC 3986 unreserved ASCII characters need no escaping.
+      if (isSimplePath(path)) {
+        return "file://" + path;
+      }
       try {
         return new URI(
                 "file",
@@ -74,6 +78,19 @@ public interface PathConverter {
       } catch (URISyntaxException e) {
         throw new IllegalStateException(e);
       }
+    }
+
+    private static boolean isSimplePath(String path) {
+      for (int i = 0; i < path.length(); i++) {
+        char c = path.charAt(i);
+        if (!(c >= 'a' && c <= 'z')
+            && !(c >= 'A' && c <= 'Z')
+            && !(c >= '0' && c <= '9')
+            && "/-._~".indexOf(c) < 0) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 
