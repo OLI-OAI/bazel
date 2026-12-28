@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.query2.query.output;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+
 import com.google.common.base.Preconditions;
 import com.google.common.collect.MapMaker;
 import com.google.common.flogger.GoogleLogger;
@@ -28,17 +30,23 @@ import com.google.devtools.build.lib.packages.AttributeProvider;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.BuildType.SelectorList;
 import com.google.devtools.build.lib.packages.LabelPrinter;
+import com.google.devtools.build.lib.packages.ProtoUtils;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.RuleClass;
+import com.google.devtools.build.lib.packages.Type;
+import com.google.devtools.build.lib.packages.Types;
 import com.google.devtools.build.lib.query2.proto.proto2api.Build;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.WireFormat;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.security.DigestException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -52,6 +60,8 @@ import javax.annotation.Nullable;
  */
 public final class SyntheticAttributeHashCalculator {
 
+  // The bound in writeLabel must match the actual HashOutput encoder capacity.
+  private static final int HASH_BUFFER_SIZE = CodedOutputStream.DEFAULT_BUFFER_SIZE;
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private static final ThreadLocal<HashOutput> idleHashOutput = new ThreadLocal<>();
@@ -280,6 +290,15 @@ public final class SyntheticAttributeHashCalculator {
           }
           continue;
         }
+        // Only NativeAttributeHasher supplies normalizeRawValue. Keep the public API,
+        // pre-serialized attributes and selector canonicalization on their existing paths.
+        if (normalizeRawValue != null
+            && !includeAttributeSourceAspects
+            && !(valueToHash instanceof SelectorList<?>)
+            && !attrName.equals(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE)
+            && writeStringAttribute(codedOut, attr, valueToHash)) {
+          continue;
+        }
         // We didn't already serialize the attribute or it's a SelectorList. Latter may
         // have been flattened while we want the full representation, so we start from scratch.
         attrPb =
@@ -340,8 +359,96 @@ public final class SyntheticAttributeHashCalculator {
     }
   }
 
+  /**
+   * Writes the same fields, in generated Build.Attribute.writeTo order, as the native
+   * AttributeFormatter path for simple strings and labels. No message length prefix.
+   * Keep presence for explicitly_specified and nodep even when their values are false.
+   */
+  private static boolean writeStringAttribute(
+      CodedOutputStream out, Attribute attr, @Nullable Object value) {
+    Type<?> type = attr.getType();
+    boolean list =
+        type == Types.STRING_LIST
+            || type == BuildType.LABEL_LIST
+            || type == BuildType.NODEP_LABEL_LIST
+            || type == BuildType.OUTPUT_LIST;
+    if (!list
+        && type != Type.STRING
+        && type != Type.STRING_NO_INTERN
+        && type != BuildType.LABEL
+        && type != BuildType.NODEP_LABEL
+        && type != BuildType.OUTPUT) {
+      return false;
+    }
+    try {
+      out.writeString(Build.Attribute.NAME_FIELD_NUMBER, internalToUnicode(attr.getName()));
+      out.writeEnum(
+          Build.Attribute.TYPE_FIELD_NUMBER, ProtoUtils.getDiscriminatorFromType(type).getNumber());
+      if (value != null) {
+        if (list) {
+          for (Object entry : (Collection<?>) value) {
+            if (type == Types.STRING_LIST) {
+              out.writeString(
+                  Build.Attribute.STRING_LIST_VALUE_FIELD_NUMBER, internalToUnicode(entry.toString()));
+            } else {
+              writeLabel(out, Build.Attribute.STRING_LIST_VALUE_FIELD_NUMBER, (Label) entry);
+            }
+          }
+        } else if (type == Type.STRING || type == Type.STRING_NO_INTERN) {
+          out.writeString(
+              Build.Attribute.STRING_VALUE_FIELD_NUMBER, internalToUnicode(value.toString()));
+        } else {
+          writeLabel(out, Build.Attribute.STRING_VALUE_FIELD_NUMBER, (Label) value);
+        }
+      }
+      out.writeBool(Build.Attribute.EXPLICITLY_SPECIFIED_FIELD_NUMBER, false);
+      out.writeBool(
+          Build.Attribute.NODEP_FIELD_NUMBER,
+          type == BuildType.NODEP_LABEL || type == BuildType.NODEP_LABEL_LIST);
+      return true;
+    } catch (IOException e) {
+      throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
+    }
+  }
+
+  // The legacy printer renders //pkg:name for main and @@repo//pkg:name for visible
+  // external labels. Preserve its rendering for diagnostic names and internal bytes
+  // that must pass through the UTF-8 decoder, including malformed sequences.
+  private static void writeLabel(CodedOutputStream out, int field, Label label) throws IOException {
+    var repo = label.getRepository();
+    String pkg = label.getPackageName();
+    String name = label.getName();
+    // Restrict the fast path to labels that fit the protobuf buffer. This bounds
+    // length arithmetic and keeps a long raw backing array out of direct writes
+    // to a user-provided hasher.
+    if (!repo.isVisible()
+        || (long) pkg.length() + name.length() + repo.getName().length() + 5
+            > HASH_BUFFER_SIZE
+        || !StringUnsafe.isAscii(repo.getName())
+        || !StringUnsafe.isAscii(pkg)
+        || !StringUnsafe.isAscii(name)) {
+      out.writeString(field, internalToUnicode(LabelPrinter.legacy().toString(label)));
+      return;
+    }
+    out.writeTag(field, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+    int prefixLength = repo.isMain() ? 0 : 2 + repo.getName().length();
+    out.writeUInt32NoTag(prefixLength + pkg.length() + 3 + name.length());
+    // Use the private synchronous digest stream. Never modify or publish backing bytes.
+    if (!repo.isMain()) {
+      out.writeRawByte('@');
+      out.writeRawByte('@');
+      out.writeRawBytes(StringUnsafe.getInternalStringBytes(repo.getName()));
+    }
+    out.writeRawByte('/');
+    out.writeRawByte('/');
+    out.writeRawBytes(StringUnsafe.getInternalStringBytes(pkg));
+    out.writeRawByte(':');
+    out.writeRawBytes(StringUnsafe.getInternalStringBytes(name));
+  }
+
   private static final class HashOutput extends OutputStream {
-    private final CodedOutputStream codedOut = CodedOutputStream.newInstance(this);
+    private final CodedOutputStream codedOut =
+        CodedOutputStream.newInstance(this, HASH_BUFFER_SIZE);
     @Nullable private final DigestHashFunction digestFunction;
     @Nullable private final MessageDigest digest;
     @Nullable private final byte[] digestBytes;

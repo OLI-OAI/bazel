@@ -35,6 +35,121 @@ import org.junit.runner.RunWith;
 public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase {
 
   @Test
+  public void failedAndNestedNativeHashesLeaveNextDigestIntact() throws Exception {
+    scratch.file(
+        "reuse/BUILD",
+        """
+        genrule(name = "a", srcs = ["s1", "s2"], outs = ["out1"], cmd = "echo one > $@")
+        genrule(name = "b", outs = ["out2"], cmd = "echo two > $@")
+        """);
+    Rule a = (Rule) getTarget("//reuse:a");
+    Rule b = (Rule) getTarget("//reuse:b");
+    var function = DigestHashFunction.SHA256.getHashFunction();
+    var oracle = new SyntheticAttributeHashCalculator.NativeAttributeHasher(value -> value);
+    String before = oracle.compute(a, function);
+    String nested = oracle.compute(b, function);
+    var throwing =
+        new SyntheticAttributeHashCalculator.NativeAttributeHasher(
+            value -> {
+              if ("echo one > $@".equals(value)) {
+                throw new IllegalArgumentException("injected");
+              }
+              return value;
+            });
+    assertThrows(IllegalArgumentException.class, () -> throwing.compute(a, function));
+    assertThat(throwing.compute(b, function)).isEqualTo(nested);
+    var recursive =
+        new SyntheticAttributeHashCalculator.NativeAttributeHasher(
+            value -> {
+              if ("echo one > $@".equals(value)) {
+                assertThat(oracle.compute(b, function)).isEqualTo(nested);
+              }
+              return value;
+            });
+    assertThat(recursive.compute(a, function)).isEqualTo(before);
+    assertThat(recursive.compute(b, function)).isEqualTo(nested);
+  }
+
+  @Test
+  public void nativeHashPreservesEmptyLongAndExternalLabelValues() throws Exception {
+    var hasher = new SyntheticAttributeHashCalculator.NativeAttributeHasher(value -> value);
+    var function = DigestHashFunction.SHA256.getHashFunction();
+    scratch.file(
+        "fieldparts/BUILD",
+        """
+        genrule(
+            name = "paths",
+            cmd = "echo done > $@",
+            srcs = [
+                "//:root",
+                "//lib:data",
+                "@not_mapped//dep:thing",
+                "x" * 124,
+                "x" * 125,
+                "x" * 4095,
+                "x" * 4096,
+                "x" * 16384,
+            ],
+            outs = ["out"],
+            tags = ["one", "two", "t" * 8193],
+        )
+        genrule(name = "empty", cmd = "touch $@", srcs = [], outs = ["other"])
+        """);
+    for (String name : new String[] {"paths", "empty", "paths"}) {
+      Rule rule = (Rule) getTarget("//fieldparts:" + name);
+      String generated =
+          SyntheticAttributeHashCalculator.compute(
+              rule,
+              ImmutableMap.of(),
+              /* extraDataForAttrHash= */ "",
+              function,
+              /* includeAttributeSourceAspects= */ false,
+              /* includeStarlarkRuleEnv= */ true,
+              /* canonicalizeLabelSelects= */ true);
+      assertThat(hasher.compute(rule, function)).isEqualTo(generated);
+    }
+  }
+
+  @Test
+  public void nativeHashMatchesGeneratedAttributeEncoding() throws Exception {
+    scratch.file(
+        "wire/BUILD",
+        """
+        config_setting(name = "enable", values = {"compilation_mode": "opt"})
+        genrule(name = "empty", cmd = "echo done", outs = ["out1"])
+        genrule(
+            name = "plain",
+            cmd = "echo done > $@",
+            outs = ["out2"],
+            srcs = ["input1", "input2"],
+            tags = ["first", "second"],
+        )
+        genrule(
+            name = "select",
+            cmd = "touch $@",
+            outs = ["out3"],
+            srcs = select({"//conditions:default": [], ":enable": ["input1"]}),
+        )
+        """);
+    var hasher = new SyntheticAttributeHashCalculator.NativeAttributeHasher(value -> value);
+    var function = DigestHashFunction.SHA256.getHashFunction();
+    for (String name : new String[] {"empty", "plain", "select", "plain", "empty"}) {
+      Rule rule = (Rule) getTarget("//wire:" + name);
+      // This public API does not have a native default cache or raw-value normalizer.
+      String generated =
+          SyntheticAttributeHashCalculator.compute(
+              rule,
+              ImmutableMap.of(),
+              /* extraDataForAttrHash= */ "",
+              function,
+              /* includeAttributeSourceAspects= */ false,
+              /* includeStarlarkRuleEnv= */ true,
+              /* canonicalizeLabelSelects= */ true);
+      assertThat(hasher.compute(rule, function)).isEqualTo(generated);
+    }
+  }
+
+  @Test
   public void testComputeAttributeChangeChangesHash() throws Exception {
     scratch.file("pkg/BUILD", "genrule(name='x', cmd='touch $@', outs=['y'])");
     Rule ruleBefore = (Rule) getTarget("//pkg:x");
