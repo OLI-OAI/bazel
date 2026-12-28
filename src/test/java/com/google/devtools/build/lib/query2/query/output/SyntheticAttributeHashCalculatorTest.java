@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.query2.query.output;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableMap;
@@ -26,6 +27,7 @@ import com.google.devtools.build.lib.query2.proto.proto2api.Build.Attribute.Disc
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Function;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -72,10 +74,9 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
 
   @Test
   public void nativeHashPreservesEmptyLongAndExternalLabelValues() throws Exception {
-    var hasher = new SyntheticAttributeHashCalculator.NativeAttributeHasher(value -> value);
-    var function = DigestHashFunction.SHA256.getHashFunction();
     scratch.file(
         "fieldparts/BUILD",
+        StandardCharsets.UTF_8,
         """
         genrule(
             name = "paths",
@@ -83,11 +84,15 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             srcs = [
                 "//:root",
                 "//lib:data",
+                "@@visible+//dep:thing",
                 "@not_mapped//dep:thing",
-                "x" * 124,
-                "x" * 125,
-                "x" * 4095,
-                "x" * 4096,
+                "//data:café",
+                # The //fieldparts: prefix is 13 bytes. Cross the 127/128 varint boundary.
+                "x" * 114,
+                "x" * 115,
+                # The buffer guard also reserves two bytes for @@, even for the main repo.
+                "x" * 4081,
+                "x" * 4082,
                 "x" * 16384,
             ],
             outs = ["out"],
@@ -95,19 +100,24 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
         )
         genrule(name = "empty", cmd = "touch $@", srcs = [], outs = ["other"])
         """);
-    for (String name : new String[] {"paths", "empty", "paths"}) {
-      Rule rule = (Rule) getTarget("//fieldparts:" + name);
-      String generated =
-          SyntheticAttributeHashCalculator.compute(
-              rule,
-              ImmutableMap.of(),
-              /* extraDataForAttrHash= */ "",
-              function,
-              /* includeAttributeSourceAspects= */ false,
-              /* includeStarlarkRuleEnv= */ true,
-              /* canonicalizeLabelSelects= */ true);
-      assertThat(hasher.compute(rule, function)).isEqualTo(generated);
-    }
+    assertNativeHashMatchesGenerated(
+        "//fieldparts:paths", "//fieldparts:empty", "//fieldparts:paths");
+  }
+
+  @Test
+  public void nativeHashPreservesNodepLabelAndLabelList() throws Exception {
+    // toolchain and target_settings are NODEP_LABEL and NODEP_LABEL_LIST, respectively.
+    scratch.file(
+        "registration/BUILD",
+        """
+        toolchain(
+            name = "tc",
+            toolchain_type = "//tools:type",
+            toolchain = "@@visible+//tools:impl",
+            target_settings = ["//conditions:first", "//conditions:second"],
+        )
+        """);
+    assertNativeHashMatchesGenerated("//registration:tc");
   }
 
   @Test
@@ -131,10 +141,15 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             srcs = select({"//conditions:default": [], ":enable": ["input1"]}),
         )
         """);
+    assertNativeHashMatchesGenerated(
+        "//wire:empty", "//wire:plain", "//wire:select", "//wire:plain", "//wire:empty");
+  }
+
+  private void assertNativeHashMatchesGenerated(String... labels) throws Exception {
     var hasher = new SyntheticAttributeHashCalculator.NativeAttributeHasher(value -> value);
     var function = DigestHashFunction.SHA256.getHashFunction();
-    for (String name : new String[] {"empty", "plain", "select", "plain", "empty"}) {
-      Rule rule = (Rule) getTarget("//wire:" + name);
+    for (String label : labels) {
+      Rule rule = (Rule) getTarget(label);
       // This public API does not have a native default cache or raw-value normalizer.
       String generated =
           SyntheticAttributeHashCalculator.compute(
@@ -145,7 +160,7 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
               /* includeAttributeSourceAspects= */ false,
               /* includeStarlarkRuleEnv= */ true,
               /* canonicalizeLabelSelects= */ true);
-      assertThat(hasher.compute(rule, function)).isEqualTo(generated);
+      assertWithMessage(label).that(hasher.compute(rule, function)).isEqualTo(generated);
     }
   }
 
