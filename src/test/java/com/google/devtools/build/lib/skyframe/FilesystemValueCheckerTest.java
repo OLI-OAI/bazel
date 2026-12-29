@@ -30,6 +30,7 @@ import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -498,6 +499,41 @@ public final class FilesystemValueCheckerTest {
     values.put(ACTION_LOOKUP_DATA, null);
     values.put(ACTION_LOOKUP_DATA.getActionLookupKey(), null);
     assertThat(getDirtyActionValues(values)).containsExactly(ACTION_LOOKUP_DATA);
+  }
+
+  @Test
+  public void getDirtyActionValues_invalidatedTree_usesPreviousValueOncePerScan() throws Exception {
+    TreeArtifact tree = createTreeArtifact("dir");
+    TreeFileArtifact child = createTreeFileArtifactWithContent(tree, "child", "old");
+    ActionExecutionValue previous =
+        actionValueWithTreeArtifacts(ImmutableList.of(child), ImmutableList.of());
+    differencer.inject(ImmutableMap.of(ACTION_LOOKUP_DATA, Delta.justNew(previous)));
+    assertThat(evaluator.evaluate(ImmutableList.of(ACTION_LOOKUP_DATA), EVALUATION_OPTIONS).hasError())
+        .isFalse();
+
+    // Flush invalidations without rebuilding the action. An output scan needs its previous value.
+    differencer.invalidate(ImmutableList.of(ACTION_LOOKUP_DATA));
+    assertThat(evaluator.evaluate(ImmutableList.of(), EVALUATION_OPTIONS).hasError()).isFalse();
+    assertThat(evaluator.getDoneValues()).doesNotContainKey(ACTION_LOOKUP_DATA);
+    assertThat(evaluator.getValues().get(ACTION_LOOKUP_DATA)).isSameInstanceAs(previous);
+
+    AtomicInteger reads = new AtomicInteger();
+    Map<SkyKey, SkyValue> values =
+        Maps.transformValues(
+            evaluator.getValues(),
+            value -> {
+              if (value == previous) {
+                reads.incrementAndGet();
+              }
+              return value;
+            });
+    assertThat(getDirtyActionValues(values)).isEmpty();
+    int cleanReads = reads.getAndSet(0);
+    writeFile(child.getPath(), "edited child");
+    assertThat(getDirtyActionValues(values)).containsExactly(ACTION_LOOKUP_DATA);
+    assertThat(evaluator.getDoneValues()).doesNotContainKey(ACTION_LOOKUP_DATA);
+    assertThat(evaluator.getValues().get(ACTION_LOOKUP_DATA)).isSameInstanceAs(previous);
+    assertThat(ImmutableList.of(cleanReads, reads.get())).containsExactly(1, 1).inOrder();
   }
 
   private Collection<SkyKey> getDirtyActionValues(ActionExecutionValue actionExecutionValue)
