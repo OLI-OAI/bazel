@@ -5749,6 +5749,86 @@ public class ParallelEvaluatorTest {
     assertThat(childDepthObserved.get()).isEqualTo(6);
   }
 
+  @Test
+  public void batchPrefetch_emptyThenPopulated_preservesCallbacksAndDependencyOrder(
+      @TestParameter({"7", "8", "16", "128", "129"}) int size,
+      @TestParameter boolean returnPrefetchSet)
+      throws Exception {
+    SkyKey parent = skyKey("parent");
+    List<SkyKey> deps = new ArrayList<>();
+    for (int i = 0; i < size; i++) {
+      // Distinct keys with colliding string hashes make ordering mistakes easier to spot.
+      StringBuilder label = new StringBuilder();
+      for (int bit = 0; bit < 8; bit++) {
+        label.append((i & (1 << bit)) == 0 ? "Aa" : "BB");
+      }
+      SkyKey child = skyKey(label.toString());
+      deps.add(child);
+      tester.set(child, new StringValue("value" + i));
+    }
+
+    List<String> callbacks = new ArrayList<>();
+    graph =
+        new NotifyingHelper.NotifyingProcessableGraph(
+            new InMemoryGraphImpl(), (key, type, order, context) -> {}) {
+          @Override
+          @Nullable
+          public ImmutableSet<SkyKey> prefetchDeps(
+              SkyKey requestor, Set<SkyKey> oldDeps, GroupedDeps previous)
+              throws InterruptedException {
+            if (parent.equals(requestor)) {
+              callbacks.add("prefetchDeps");
+              if (returnPrefetchSet) {
+                return previous.toSet();
+              }
+            }
+            return super.prefetchDeps(requestor, oldDeps, previous);
+          }
+
+          @Override
+          public NodeBatch getBatch(
+              SkyKey requestor, Reason reason, Iterable<? extends SkyKey> keys)
+              throws InterruptedException {
+            if (parent.equals(requestor) && reason == Reason.PREFETCH) {
+              callbacks.add(keys.iterator().hasNext() ? "populated batch" : "empty batch");
+            }
+            return super.getBatch(requestor, reason, keys);
+          }
+        };
+
+    AtomicInteger attempts = new AtomicInteger();
+    tester
+        .getOrCreate(parent)
+        .setBuilder((key, env) -> {
+          int attempt = attempts.incrementAndGet();
+          Set<SkyKey> view = env.getNewlyRequestedDeps();
+          assertThat(view).isEmpty();
+          var values = env.getValuesAndExceptions(deps);
+          if (attempt == 1) {
+            assertThat(view).containsExactlyElementsIn(deps).inOrder();
+            assertThat(env.valuesMissing()).isTrue();
+            return null;
+          }
+          assertThat(view).isEmpty();
+          for (int i = 0; i < size; i++) {
+            assertThat(values.get(deps.get(i))).isEqualTo(new StringValue("value" + i));
+          }
+          assertThat(env.getValue(deps.get(0))).isEqualTo(new StringValue("value0"));
+          return new StringValue("ok");
+        });
+
+    assertThat(eval(false, parent)).isEqualTo(new StringValue("ok"));
+    assertThat(attempts.get()).isEqualTo(2);
+    if (useSkipBatchPrefetchKey) {
+      // Completion may still fetch outstanding values in ensurePreviouslyRequestedDepsFetched.
+      assertThat(callbacks).doesNotContain("prefetchDeps");
+    } else {
+      assertThat(callbacks)
+          .containsExactly("prefetchDeps", "empty batch", "prefetchDeps", "populated batch")
+          .inOrder();
+    }
+  }
+
   private ParallelEvaluator makeEvaluator(QuiescingExecutor executor, boolean keepGoing) {
     return new ParallelEvaluator(
         graph,
