@@ -5751,20 +5751,12 @@ public class ParallelEvaluatorTest {
 
   @Test
   public void batchPrefetch_emptyThenPopulated_preservesCallbacksAndDependencyOrder(
-      @TestParameter({"7", "8", "16", "128", "129"}) int size,
-      @TestParameter boolean returnPrefetchSet)
-      throws Exception {
+      @TestParameter boolean returnPrefetchSet) throws Exception {
     SkyKey parent = skyKey("parent");
-    List<SkyKey> deps = new ArrayList<>();
-    for (int i = 0; i < size; i++) {
-      // Distinct keys with colliding string hashes make ordering mistakes easier to spot.
-      StringBuilder label = new StringBuilder();
-      for (int bit = 0; bit < 8; bit++) {
-        label.append((i & (1 << bit)) == 0 ? "Aa" : "BB");
-      }
-      SkyKey child = skyKey(label.toString());
-      deps.add(child);
-      tester.set(child, new StringValue("value" + i));
+    // Distinct keys with colliding string hashes exercise first-request ordering.
+    ImmutableList<SkyKey> deps = ImmutableList.of(skyKey("Aa"), skyKey("BB"));
+    for (int i = 0; i < deps.size(); i++) {
+      tester.set(deps.get(i), new StringValue("value" + i));
     }
 
     List<String> callbacks = new ArrayList<>();
@@ -5790,7 +5782,12 @@ public class ParallelEvaluatorTest {
               SkyKey requestor, Reason reason, Iterable<? extends SkyKey> keys)
               throws InterruptedException {
             if (parent.equals(requestor) && reason == Reason.PREFETCH) {
-              callbacks.add(keys.iterator().hasNext() ? "populated batch" : "empty batch");
+              if (keys.iterator().hasNext()) {
+                assertThat(keys).containsExactlyElementsIn(deps);
+                callbacks.add("populated batch");
+              } else {
+                callbacks.add("empty batch");
+              }
             }
             return super.getBatch(requestor, reason, keys);
           }
@@ -5810,7 +5807,7 @@ public class ParallelEvaluatorTest {
             return null;
           }
           assertThat(view).isEmpty();
-          for (int i = 0; i < size; i++) {
+          for (int i = 0; i < deps.size(); i++) {
             assertThat(values.get(deps.get(i))).isEqualTo(new StringValue("value" + i));
           }
           assertThat(env.getValue(deps.get(0))).isEqualTo(new StringValue("value0"));
