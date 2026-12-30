@@ -1442,6 +1442,29 @@ message BuildMetrics {
     // Skymeld builds.
     repeated EvaluationStat analysis_evaluations_during_execution = 19;
 
+    // Work to identify unreferenced nodes for deletion during this command.
+    // Excludes the invalidator's subsequent deletion of those nodes.
+    message UnreferencedNodeCleanup {
+      // Nonempty passes and their total elapsed wall time.
+      int64 passes = 1;
+      int64 elapsed_nanos = 2;
+      // Queue entries processed, including descendants, duplicates and skips.
+      int64 candidates = 3;
+      int64 nodes_marked_for_deletion = 4;
+
+      // Checked reverse-dependency snapshots of done nodes only. Count the
+      // full snapshot size even if the test for a live parent stops early.
+      int64 reverse_dep_reads = 5;
+      int64 reverse_dep_entries = 6;
+      int32 max_reverse_deps = 7;
+      // Lower bound on re-reads of the same done node within a pass. Bounded
+      // tracking can miss repeats when unrelated entries share a slot.
+      int64 repeated_reverse_dep_reads = 8;
+    }
+
+    // Present even for an idle command when Skyframe graph stats are reported.
+    UnreferencedNodeCleanup unreferenced_node_cleanup = 20;
+
     // Removed due to overlap with EvaluationStat
     reserved 16;
   }

@@ -38,6 +38,7 @@ import com.google.devtools.build.skyframe.Differencer.DiffWithDelta.Delta;
 import com.google.devtools.build.skyframe.InvalidatingNodeVisitor.DeletingInvalidationState;
 import com.google.devtools.build.skyframe.InvalidatingNodeVisitor.DirtyingInvalidationState;
 import com.google.devtools.build.skyframe.NodeEntry.LifecycleState;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.CleanupStats;
 import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.EvaluationStats;
 import com.google.errorprone.annotations.ForOverride;
 import java.io.PrintStream;
@@ -52,6 +53,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -103,6 +105,10 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
   private boolean evaluationSequenceFinished = true;
 
   private final AtomicBoolean evaluating = new AtomicBoolean(false);
+
+  // Only publish completed passes. Crash reporting may drain stats from another thread.
+  private final AtomicReference<CleanupStats> cleanupStats =
+      new AtomicReference<>(CleanupStats.EMPTY);
 
   protected AbstractInMemoryMemoizingEvaluator(
       ImmutableMap<SkyFunctionName, SkyFunction> skyFunctions,
@@ -598,12 +604,26 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
 
   private void collectUnreferencedNodesToDelete() {
     // Evaluation is quiescent here: a node that lost a parent may have acquired another one.
-    var candidates = new ArrayDeque<>(progressReceiver.getAndClearOrphanCandidates());
-    if (!keepEdges) {
+    var initial = progressReceiver.getAndClearOrphanCandidates();
+    if (!keepEdges || initial.isEmpty()) {
       return;
     }
+    Profiler profiler = Profiler.instance();
+    long start = profiler.nanoTimeMaybe();
+    var candidates = new ArrayDeque<>(initial);
+    int alreadyMarked = valuesToDelete.size();
+    long visits = 0;
+    long reads = 0;
+    long entries = 0;
+    int maxReverseDeps = 0;
+    long repeatedReads = 0;
+    // Bound the cost of detecting repeated snapshots independently of graph size. An identity
+    // match is conclusive, but a collision can evict a previous read. Never retain entries across
+    // passes or use this table to make a deletion decision.
+    InMemoryNodeEntry[] recent = new InMemoryNodeEntry[64];
     while (!candidates.isEmpty()) {
       SkyKey key = candidates.removeFirst();
+      visits++;
       if (valuesToDelete.contains(key)) {
         continue;
       }
@@ -619,7 +639,17 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
         // The invalidator visits a deleted dirty entry's saved dependencies.
         continue;
       }
-      if (Iterables.all(entry.getReverseDepsForDoneEntry(), valuesToDelete::contains)) {
+      var reverseDeps = entry.getReverseDepsForDoneEntry();
+      reads++;
+      int size = reverseDeps.size();
+      entries += size;
+      maxReverseDeps = Math.max(maxReverseDeps, size);
+      int slot = key.hashCode() & (recent.length - 1);
+      if (recent[slot] == entry) {
+        repeatedReads++;
+      }
+      recent[slot] = entry;
+      if (Iterables.all(reverseDeps, valuesToDelete::contains)) {
         valuesToDelete.add(key);
         // Collect descendants in the same batch when all their parents will also be deleted.
         for (SkyKey dep : entry.getDirectDeps()) {
@@ -629,6 +659,19 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
         }
       }
     }
+    long end = profiler.nanoTimeMaybe();
+    profiler.logSimpleTask(start, end, ProfilerTask.INFO, "Skyframe.collectUnreferencedNodes");
+    cleanupStats.accumulateAndGet(
+        new CleanupStats(
+            /* passes= */ 1,
+            Math.max(0, end - start),
+            visits,
+            valuesToDelete.size() - alreadyMarked,
+            reads,
+            entries,
+            maxReverseDeps,
+            repeatedReads),
+        CleanupStats::plus);
   }
 
   private void performInvalidation() throws InterruptedException {
@@ -673,6 +716,9 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
   public void postLoggingStats(ExtendedEventHandler eventHandler) {
     EvaluationStats evaluationStats = progressReceiver.aggregateAndReset();
     eventHandler.post(
-        new SkyframeGraphStatsEvent(getInMemoryGraph().valuesSize(), evaluationStats));
+        new SkyframeGraphStatsEvent(
+            getInMemoryGraph().valuesSize(),
+            evaluationStats,
+            cleanupStats.getAndSet(CleanupStats.EMPTY)));
   }
 }

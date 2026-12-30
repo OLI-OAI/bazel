@@ -62,6 +62,7 @@ import com.google.devtools.build.skyframe.NotifyingHelper.Order;
 import com.google.devtools.build.skyframe.QueryableGraph.Reason;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.CleanupStats;
 import com.google.devtools.build.skyframe.proto.GraphInconsistency.Inconsistency;
 import com.google.errorprone.annotations.ForOverride;
 import java.lang.ref.WeakReference;
@@ -479,6 +480,58 @@ public abstract class MemoizingEvaluatorTest {
     }
   }
 
+  private CleanupStats finishCommandAndGetCleanupStats() throws InterruptedException {
+    AtomicReference<CleanupStats> stats = new AtomicReference<>();
+    tester.evaluator.noteEvaluationsAtSameVersionMayBeFinished(
+        new DelegatingEventHandler(reporter) {
+          @Override
+          public void post(Postable event) {
+            if (event instanceof SkyframeGraphStatsEvent graphStats) {
+              stats.set(graphStats.getCleanupStats());
+            }
+            super.post(event);
+          }
+        });
+    return requireNonNull(stats.get());
+  }
+
+  @Test
+  public void cleanupStats_countSharedChildAcrossPassesAndReset() throws Exception {
+    SkyKey shared = new CollectibleKey("shared");
+    SkyKey left = new CollectibleKey("left");
+    SkyKey right = new CollectibleKey("right");
+    SkyKey keeper = skyKey("keeper");
+    SkyKey root = skyKey("root");
+    tester.set(shared, new StringValue("value"));
+    tester.getOrCreate(left).addDependency(shared).setComputedValue(COPY);
+    tester.getOrCreate(right).addDependency(shared).setComputedValue(COPY);
+    tester.getOrCreate(keeper).addDependency(shared).setComputedValue(COPY);
+    tester.getOrCreate(root).addDependency(left).addDependency(right).setComputedValue(CONCATENATE);
+    tester.eval(/* keepGoing= */ true, root, keeper);
+    assertThat(finishCommandAndGetCleanupStats()).isEqualTo(CleanupStats.EMPTY);
+
+    tester.delete("root");
+    tester.eval(/* keepGoing= */ true, keeper);
+    tester.eval(/* keepGoing= */ true, keeper);
+    CleanupStats stats = finishCommandAndGetCleanupStats();
+
+    // Deleting root nominates left and right. Each queues shared, which still has three parents.
+    // After deleting left and right the next pass sees shared once with just keeper remaining.
+    assertThat(stats.passes()).isEqualTo(2);
+    assertThat(stats.candidates()).isEqualTo(5);
+    assertThat(stats.nodesMarkedForDeletion()).isEqualTo(2);
+    assertThat(stats.reverseDepReads()).isEqualTo(5);
+    assertThat(stats.reverseDepEntries()).isEqualTo(3 + 3 + 1);
+    assertThat(stats.maxReverseDeps()).isEqualTo(3);
+    assertThat(stats.repeatedReverseDepReads()).isEqualTo(1);
+    assertThat(stats.elapsedNanos()).isAtLeast(0L);
+    assertThat(tester.getDeletedKeys()).containsExactly(root, left, right);
+    assertThat(tester.getExistingValue(shared)).isEqualTo(new StringValue("value"));
+
+    tester.eval(/* keepGoing= */ true, keeper);
+    assertThat(finishCommandAndGetCleanupStats()).isEqualTo(CleanupStats.EMPTY);
+  }
+
   @Test
   public void removedDependency_collectsOnlyUnreferencedOptInNodes() throws Exception {
     SkyKey leaf = nonHermeticKey("leaf");
@@ -554,6 +607,10 @@ public abstract class MemoizingEvaluatorTest {
     tester.eval(/* keepGoing= */ true, root);
     assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared))
         .isSameInstanceAs(sharedEntry);
+    CleanupStats dirtyStats = finishCommandAndGetCleanupStats();
+    assertThat(dirtyStats.candidates()).isEqualTo(1);
+    assertThat(dirtyStats.reverseDepReads()).isEqualTo(0);
+    assertThat(dirtyStats.nodesMarkedForDeletion()).isEqualTo(0);
 
     assertThat(tester.eval(/* keepGoing= */ true, other).get(other))
         .isEqualTo(new StringValue("two"));

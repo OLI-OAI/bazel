@@ -333,6 +333,17 @@ class MetricsCollector {
     buildGraphMetrics.addAllCleanedValues(toEvaluationStats(evaluationStats.cleaned()));
     buildGraphMetrics.addAllEvaluatedValues(toEvaluationStats(evaluationStats.evaluated()));
     buildGraphMetrics.setPostInvocationSkyframeNodeCount(event.getGraphSize());
+    var cleanup = event.getCleanupStats();
+    buildGraphMetrics
+        .getUnreferencedNodeCleanupBuilder()
+        .setPasses(cleanup.passes())
+        .setElapsedNanos(cleanup.elapsedNanos())
+        .setCandidates(cleanup.candidates())
+        .setNodesMarkedForDeletion(cleanup.nodesMarkedForDeletion())
+        .setReverseDepReads(cleanup.reverseDepReads())
+        .setReverseDepEntries(cleanup.reverseDepEntries())
+        .setMaxReverseDeps(cleanup.maxReverseDeps())
+        .setRepeatedReverseDepReads(cleanup.repeatedReverseDepReads());
   }
 
   // This needs to be done in CommandPrecompleteEvent because the metrics are reported on the BEP,

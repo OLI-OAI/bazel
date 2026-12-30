@@ -152,6 +152,59 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void unreferencedNodeCleanupResetsBetweenBuilds() throws Exception {
+    write(
+        "cleanup/action.bzl",
+        """
+        def _impl(ctx):
+            out = ctx.actions.declare_file("out")
+            groups = [depset([f], transitive = [ctx.attr.shared.files]) for f in ctx.files.srcs]
+            ctx.actions.run_shell(
+                inputs = depset(transitive = groups),
+                outputs = [out],
+                command = "touch " + out.path,
+            )
+            return [DefaultInfo(files = depset([out]))]
+
+        use_inputs = rule(
+            implementation = _impl,
+            attrs = {"shared": attr.label(), "srcs": attr.label_list(allow_files = True)},
+        )
+        """);
+    for (String file : List.of("a", "b", "x", "y", "z")) {
+      write("cleanup/" + file, file);
+    }
+    String buildFile =
+        """
+        load(":action.bzl", "use_inputs")
+        filegroup(name = "shared", srcs = ["a", "b"])
+        use_inputs(name = "action", shared = ":shared", srcs = %s)
+        """;
+    write("cleanup/BUILD", buildFile.formatted("['x', 'y', 'z']"));
+    buildTarget("//cleanup:action");
+
+    // Replacing the input groups leaves the old nested sets unreferenced.
+    write("cleanup/BUILD", buildFile.formatted("['x', 'y']"));
+    buildTarget("//cleanup:action");
+    var cleanup =
+        buildMetricsEventListener
+            .event
+            .getBuildMetrics()
+            .getBuildGraphMetrics()
+            .getUnreferencedNodeCleanup();
+    assertThat(cleanup.getPasses()).isGreaterThan(0L);
+    assertThat(cleanup.getCandidates()).isAtLeast(cleanup.getNodesMarkedForDeletion());
+    assertThat(cleanup.getNodesMarkedForDeletion()).isGreaterThan(0L);
+    assertThat(cleanup.getReverseDepReads()).isGreaterThan(0L);
+
+    buildTarget("//cleanup:action");
+    var idle = buildMetricsEventListener.event.getBuildMetrics().getBuildGraphMetrics();
+    assertThat(idle.hasUnreferencedNodeCleanup()).isTrue();
+    assertThat(idle.getUnreferencedNodeCleanup())
+        .isEqualTo(BuildGraphMetrics.UnreferencedNodeCleanup.getDefaultInstance());
+  }
+
+  @Test
   public void testActionsCreatedIsZeroOnSecondBuild() throws Exception {
     buildTarget("//foo:foo");
     buildTarget("//foo:foo");

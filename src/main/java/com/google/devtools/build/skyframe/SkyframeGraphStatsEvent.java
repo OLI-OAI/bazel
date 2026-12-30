@@ -29,12 +29,40 @@ public final class SkyframeGraphStatsEvent implements ExtendedEventHandler.Posta
       ImmutableMap<SkyFunctionName, Integer> cleaned,
       ImmutableMap<SkyFunctionName, Integer> evaluated) {}
 
+  /** Totals for nonempty passes that identify unreferenced nodes for deletion. */
+  public record CleanupStats(
+      long passes,
+      long elapsedNanos,
+      long candidates,
+      long nodesMarkedForDeletion,
+      long reverseDepReads,
+      long reverseDepEntries,
+      int maxReverseDeps,
+      long repeatedReverseDepReads) {
+    static final CleanupStats EMPTY = new CleanupStats(0, 0, 0, 0, 0, 0, 0, 0);
+
+    CleanupStats plus(CleanupStats other) {
+      return new CleanupStats(
+          passes + other.passes,
+          elapsedNanos + other.elapsedNanos,
+          candidates + other.candidates,
+          nodesMarkedForDeletion + other.nodesMarkedForDeletion,
+          reverseDepReads + other.reverseDepReads,
+          reverseDepEntries + other.reverseDepEntries,
+          Math.max(maxReverseDeps, other.maxReverseDeps),
+          repeatedReverseDepReads + other.repeatedReverseDepReads);
+    }
+  }
+
   private final int graphSize;
   private final EvaluationStats evaluationStats;
+  private final CleanupStats cleanupStats;
 
-  SkyframeGraphStatsEvent(int graphSize, EvaluationStats evaluationStats) {
+  SkyframeGraphStatsEvent(
+      int graphSize, EvaluationStats evaluationStats, CleanupStats cleanupStats) {
     this.graphSize = graphSize;
     this.evaluationStats = evaluationStats;
+    this.cleanupStats = cleanupStats;
   }
 
   public int getGraphSize() {
@@ -43,5 +71,9 @@ public final class SkyframeGraphStatsEvent implements ExtendedEventHandler.Posta
 
   public EvaluationStats getEvaluationStats() {
     return evaluationStats;
+  }
+
+  public CleanupStats getCleanupStats() {
+    return cleanupStats;
   }
 }
