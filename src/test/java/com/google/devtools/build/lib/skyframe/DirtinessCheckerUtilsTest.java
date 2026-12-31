@@ -110,6 +110,51 @@ public final class DirtinessCheckerUtilsTest {
   }
 
   @Test
+  public void externalRoot_respectsPathAndPackageLocator() {
+    Path external = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    Root root = Root.fromPath(external.getRelative("repo"));
+    RootedPath file = RootedPath.toRootedPath(root, PathFragment.create("pkg/source"));
+    assertThat(externalFilesHelper.isExternalRepoFile(file)).isTrue();
+    RootedPath absolute = RootedPath.toRootedPath(Root.absoluteRoot(fs), file.asPath());
+    assertThat(externalFilesHelper.isExternalRepoFile(absolute)).isTrue();
+    RootedPath outside = RootedPath.toRootedPath(root, PathFragment.create("../../other"));
+    assertThat(externalFilesHelper.isExternalRepoFile(outside)).isFalse();
+
+    pkgLocator.set(
+        new PathPackageLocator(
+            outputBase,
+            ImmutableList.of(root),
+            BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY));
+    assertThat(externalFilesHelper.isExternalRepoFile(file)).isFalse();
+  }
+
+  @Test
+  public void externalRoot_respectsRepoContentsCachePrecedence() {
+    Path external = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    Path repository = external.getRelative("repo");
+    Root root = Root.fromPath(repository);
+    var cacheInsideRepo =
+        ExternalFilesHelper.createForTesting(
+            pkgLocator,
+            ExternalFileAction.DEPEND_ON_EXTERNAL_PKG_FOR_EXTERNAL_REPO_PATHS,
+            directories,
+            () -> repository.getRelative("pkg"));
+    RootedPath child = RootedPath.toRootedPath(root, PathFragment.create("pkg/source"));
+    RootedPath grandchild = RootedPath.toRootedPath(root, PathFragment.create("pkg/sub/source"));
+    assertThat(cacheInsideRepo.isExternalRepoFile(child)).isFalse();
+    assertThat(cacheInsideRepo.isExternalRepoFile(grandchild)).isTrue();
+
+    var cacheContainingRepo =
+        ExternalFilesHelper.createForTesting(
+            pkgLocator,
+            ExternalFileAction.DEPEND_ON_EXTERNAL_PKG_FOR_EXTERNAL_REPO_PATHS,
+            directories,
+            () -> external);
+    RootedPath repoDir = RootedPath.toRootedPath(root, PathFragment.EMPTY_FRAGMENT);
+    assertThat(cacheContainingRepo.isExternalRepoFile(repoDir)).isFalse();
+  }
+
+  @Test
   public void externalRepoChecker_usesCurrentPackageLocator() {
     var checker =
         new DirtinessCheckerUtils.ExternalDirtinessChecker(

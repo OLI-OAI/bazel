@@ -276,8 +276,20 @@ public class ExternalFilesHelper {
     if (packageLocator.getPathEntries().contains(rootedPath.getRoot())) {
       return FileType.INTERNAL;
     }
-    Path path = rootedPath.asPath();
     var repoContentsCachePath = repoContentsCachePathSupplier.get();
+    // A normalized descendant stays under an external root. Avoid joining the root and
+    // relative path on every filesystem check. Overlapping cache directories need the
+    // full path because their immediate children take precedence over external repos.
+    Path root = rootedPath.getRoot().asPath();
+    if (root != null
+        && packageLocator.isUnderExternalRepoDir(root)
+        && !rootedPath.getRootRelativePath().containsUplevelReferences()
+        && (repoContentsCachePath == null
+            || (!root.startsWith(repoContentsCachePath)
+                && !repoContentsCachePath.startsWith(root)))) {
+      return FileType.EXTERNAL_REPO;
+    }
+    Path path = rootedPath.asPath();
     if (repoContentsCachePath != null
         && path.startsWith(repoContentsCachePath)
         && !path.relativeTo(repoContentsCachePath).isMultiSegment()) {
